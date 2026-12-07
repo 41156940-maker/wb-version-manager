@@ -7,13 +7,16 @@ import { inspectVersion, resolveRoot, scan, scanVersions } from "../src/scanner.
 import { detectPatch, findOccurrences, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { backupVersion, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
 import { compareVersion, humanSize } from "../src/util.mjs";
-import { createLock, lockPath, readLock, removeLock, sha256File, updateChannelEvidence, verifyLock } from "../src/lock.mjs";
+import { createLock, lockPath, readLock, removeLock, sha256File, updateChannelEvidence, updateLockExpected, verifyLock } from "../src/lock.mjs";
+import { clearStartupForceAutoUpdate, readSwitchState, setStartupForceAutoUpdate } from "../src/appconfig.mjs";
 
 const TMP = path.join(os.tmpdir(), `wbvm-test-${process.pid}-${Date.now()}`);
 const ROOT = path.join(TMP, "WorkBuddy");
 process.env.WBVM_LOCK_FILE = path.join(TMP, "lock.json");
 const UPD_DIR = path.join(TMP, "updlogs");
 process.env.WBVM_UPDATE_LOG_DIR = UPD_DIR;
+const APP_CFG = path.join(TMP, "app-config.json");
+process.env.WBVM_APP_CONFIG = APP_CFG;
 let passed = 0;
 let failed = 0;
 
@@ -194,6 +197,60 @@ function writeUpdateLog(sessions) {
   fs.writeFileSync(p, lines.join("\n"), "utf8");
   return p;
 }
+
+test("appconfig: 写入关闭开关并留备份，二次写入幂等", () => {
+  fs.writeFileSync(APP_CFG, JSON.stringify({ locale: "zh-CN", sandboxSafetyEnabled: true }, null, 2), "utf8");
+  const r1 = setStartupForceAutoUpdate(false);
+  assert.equal(r1.changed, true);
+  assert.ok(r1.backup && fs.existsSync(r1.backup));
+  const st = readSwitchState();
+  assert.equal(st.enabled, false);
+  assert.equal(st.present, true);
+  const cfg = JSON.parse(fs.readFileSync(APP_CFG, "utf8"));
+  assert.equal(cfg.locale, "zh-CN");
+  assert.equal(cfg.startupForceAutoUpdate, false);
+  const r2 = setStartupForceAutoUpdate(false);
+  assert.equal(r2.changed, false);
+});
+
+test("appconfig: dry-run 不落盘", () => {
+  const before = fs.readFileSync(APP_CFG, "utf8");
+  const r = setStartupForceAutoUpdate(true, { dryRun: true });
+  assert.equal(r.after, true);
+  assert.equal(fs.readFileSync(APP_CFG, "utf8"), before);
+});
+
+test("appconfig: 撤销后两个键都被移除", () => {
+  const r = clearStartupForceAutoUpdate();
+  assert.equal(r.changed, true);
+  const cfg = JSON.parse(fs.readFileSync(APP_CFG, "utf8"));
+  assert.equal("startupForceAutoUpdate" in cfg, false);
+  assert.equal("startupForceAutoUpdateSystemDefault" in cfg, false);
+  assert.equal(readSwitchState().present, false);
+});
+
+test("lock --verify: 期望配置关闭但键已消失 → fail", () => {
+  createLock(ROOT, { version: "5.1.0", requirePatched: false, configGuard: true });
+  const v = verifyLock();
+  const ch = v.checks.find((c) => c.name === "启动强制更新开关");
+  assert.equal(ch.level, "fail");
+  assert.equal(v.ok, false);
+});
+
+test("lock --verify: 配置写回 false 后恢复正常", () => {
+  setStartupForceAutoUpdate(false);
+  const v = verifyLock();
+  const ch = v.checks.find((c) => c.name === "启动强制更新开关");
+  assert.equal(ch.level, "ok");
+  assert.equal(v.ok, true);
+});
+
+test("updateLockExpected 只改期望字段", () => {
+  const rec = updateLockExpected({ configStartupForceOff: false });
+  assert.equal(rec.expected.configStartupForceOff, false);
+  assert.equal(rec.expected.forbidNewerVersions, true);
+  assert.equal(rec.version, "5.1.0");
+});
 
 test("updateChannelEvidence: 重启会话只有 404 → 通道已堵", () => {
   const start = new Date(Date.now() + 30_000).toISOString();
