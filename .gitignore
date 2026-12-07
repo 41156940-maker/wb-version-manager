@@ -1,0 +1,9 @@
+node_modules/
+backups/
+*.wbvm-tmp
+*.wbvm-trash-*
+app.asar.bak-noautoupdate-*
+.wbvm-old-*
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,38 @@
+{
+  "name": "wb-version-manager",
+  "version": "0.1.0",
+  "description": "WorkBuddy desktop client version manager — scan, inspect, back up, prune and launch installed WorkBuddy versions on Windows. Zero dependencies.",
+  "type": "module",
+  "bin": {
+    "wbvm": "bin/wbvm.mjs"
+  },
+  "main": "src/scanner.mjs",
+  "scripts": {
+    "scan": "node bin/wbvm.mjs scan",
+    "serve": "node bin/wbvm.mjs serve",
+    "test": "node tests/run.mjs"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "keywords": [
+    "workbuddy",
+    "version-manager",
+    "electron",
+    "windows",
+    "cli"
+  ],
+  "license": "MIT",
+  "files": [
+    "bin",
+    "src",
+    "web",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/41156940-maker/wb-version-manager.git"
+  }
+}

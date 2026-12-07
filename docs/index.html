@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wb-version-manager — WorkBuddy 桌面客户端版本管理器</title>
+    <meta
+      name="description"
+      content="扫描、审计、备份、清理与启动本机已安装的 WorkBuddy 版本；零依赖 Node CLI + 本地只读面板；等长字节补丁控制自动更新，随时可回滚。"
+    />
+    <style>
+      :root {
+        --bg: #0b0d10;
+        --panel: #131720;
+        --panel-2: #171c26;
+        --line: #232a36;
+        --text: #e9edf4;
+        --muted: #93a0b4;
+        --brand: #6ea8fe;
+        --brand-2: #9d7bff;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --code: #0d1117;
+        --radius: 14px;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f7f8fb;
+          --panel: #ffffff;
+          --panel-2: #f1f4f9;
+          --line: #e3e8f0;
+          --text: #111726;
+          --muted: #5c6a80;
+          --brand: #2563eb;
+          --brand-2: #7c3aed;
+          --code: #0f172a;
+        }
+      }
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.7 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: var(--brand); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
+      header.nav {
+        position: sticky; top: 0; z-index: 20;
+        backdrop-filter: blur(10px);
+        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        border-bottom: 1px solid var(--line);
+      }
+      .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 58px; }
+      .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .2px; }
+      .logo {
+        width: 26px; height: 26px; border-radius: 8px;
+        background: linear-gradient(135deg, var(--brand), var(--brand-2));
+        display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 800;
+      }
+      .nav-links { display: flex; gap: 20px; font-size: 14px; color: var(--muted); }
+      .nav-links a { color: var(--muted); }
+      .nav-links a:hover { color: var(--text); text-decoration: none; }
+      @media (max-width: 720px) { .nav-links { display: none; } }
+
+      .hero { padding: 72px 0 44px; }
+      .eyebrow {
+        display: inline-flex; align-items: center; gap: 8px;
+        padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px;
+        font-size: 12px; color: var(--muted); background: var(--panel);
+      }
+      .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+      h1 {
+        font-size: clamp(30px, 5vw, 46px);
+        line-height: 1.15; margin: 18px 0 14px; letter-spacing: -0.5px;
+      }
+      h1 em { font-style: normal; background: linear-gradient(100deg, var(--brand), var(--brand-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+      .lead { color: var(--muted); max-width: 680px; font-size: 16px; }
+      .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 26px; }
+      .badge {
+        font-size: 12px; padding: 3px 9px; border-radius: 6px;
+        border: 1px solid var(--line); color: var(--muted); background: var(--panel);
+      }
+      .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+      .btn {
+        display: inline-flex; align-items: center; gap: 8px;
+        padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 600;
+        border: 1px solid var(--line); color: var(--text); background: var(--panel);
+      }
+      .btn:hover { border-color: var(--brand); color: var(--brand); text-decoration: none; }
+      .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+      .btn.primary:hover { filter: brightness(1.08); color: #fff; }
+
+      section { padding: 42px 0; border-top: 1px solid var(--line); }
+      h2 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.2px; }
+      .sub { color: var(--muted); margin: 0 0 24px; font-size: 14px; }
+
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); gap: 14px; }
+      .card {
+        background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+        padding: 18px;
+      }
+      .card h3 { margin: 0 0 6px; font-size: 15px; }
+      .card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+      .icon {
+        width: 30px; height: 30px; border-radius: 9px; margin-bottom: 10px;
+        display: grid; place-items: center;
+        background: var(--panel-2); border: 1px solid var(--line);
+        color: var(--brand); font-size: 15px;
+      }
+
+      .split { display: grid; grid-template-columns: 1.05fr .95fr; gap: 26px; align-items: start; }
+      @media (max-width: 880px) { .split { grid-template-columns: 1fr; } }
+
+      .diagram { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+      .diagram svg { width: 100%; height: auto; display: block; }
+      .diagram figcaption { color: var(--muted); font-size: 12.5px; margin-top: 10px; text-align: center; }
+
+      pre {
+        background: var(--code); color: #dfe7f5;
+        border-radius: var(--radius); padding: 16px 18px; overflow: auto;
+        font: 13px/1.65 "Cascadia Code", Consolas, "SF Mono", monospace;
+        border: 1px solid var(--line); margin: 0;
+      }
+      pre .cmt { color: #7f8ea8; }
+      pre .cmd { color: #8fd3ff; }
+      pre .out { color: #9ee49f; }
+      .code-head {
+        display: flex; align-items: center; justify-content: space-between;
+        background: var(--panel-2); border: 1px solid var(--line); border-bottom: none;
+        border-radius: var(--radius) var(--radius) 0 0; padding: 8px 14px;
+        font-size: 12px; color: var(--muted);
+      }
+      .code-head + pre { border-radius: 0 0 var(--radius) var(--radius); }
+      .code-head button {
+        font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 6px;
+        border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer;
+      }
+      .code-head button:hover { border-color: var(--brand); color: var(--brand); }
+
+      table.cmds { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+      table.cmds th, table.cmds td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      table.cmds th { color: var(--muted); font-weight: 500; font-size: 12px; }
+      table.cmds tr:last-child td { border-bottom: none; }
+      code {
+        font: 12.5px/1.5 "Cascadia Code", Consolas, monospace;
+        background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px;
+        padding: 1px 6px; color: var(--text); white-space: nowrap;
+      }
+      .note {
+        border-left: 3px solid var(--warn); background: var(--panel);
+        padding: 12px 16px; border-radius: 0 10px 10px 0; color: var(--muted); font-size: 13.5px;
+      }
+      .note b { color: var(--text); }
+      ul.checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+      ul.checks li { display: flex; gap: 9px; font-size: 14px; }
+      ul.checks li::before { content: "✓"; color: var(--ok); font-weight: 700; }
+      footer { padding: 30px 0 46px; color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 14px; justify-content: space-between; }
+    </style>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="wrap nav-inner">
+        <div class="brand"><div class="logo">VB</div>wb-version-manager</div>
+        <nav class="nav-links">
+          <a href="#features">功能</a>
+          <a href="#quickstart">快速开始</a>
+          <a href="#commands">命令</a>
+          <a href="#safety">安全</a>
+          <a href="https://github.com/41156940-maker/wb-version-manager">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <div class="hero">
+        <span class="eyebrow"><span class="dot"></span>v0.1.0 · Windows · 零依赖</span>
+        <h1>把 WorkBuddy 的<em>每一个版本</em><br />都管起来。</h1>
+        <p class="lead">
+          wb-version-manager（<code>wbvm</code>）扫描本机 WorkBuddy 安装目录，列出每个版本的体积、文件数、安装时间与自动更新状态；
+          支持整目录备份、按策略清理、隔离 profile 启动指定旧版本，以及可回滚的等长字节补丁。
+        </p>
+        <div class="badges">
+          <span class="badge">Node ≥ 18</span>
+          <span class="badge">零 npm 依赖</span>
+          <span class="badge">MIT License</span>
+          <span class="badge">仅本机回环访问</span>
+          <span class="badge">可回滚</span>
+        </div>
+        <div class="cta">
+          <a class="btn primary" href="#quickstart">开始使用</a>
+          <a class="btn" href="https://github.com/41156940-maker/wb-version-manager">查看源码</a>
+        </div>
+      </div>
+
+      <section id="features">
+        <h2>它解决什么问题</h2>
+        <p class="sub">Electron 客户端的版本目录会悄悄膨胀；一个 1.2 GB 的安装里，旧版本往往没人清理。</p>
+        <div class="grid">
+          <div class="card">
+            <div class="icon">⌗</div>
+            <h3>版本清点</h3>
+            <p>读取 <code>versions/*/resources/install-manifest.json</code>，对齐版本号、生成时间、文件数与真实磁盘占用。</p>
+          </div>
+          <div class="card">
+            <div class="icon">⎘</div>
+            <h3>备份与恢复</h3>
+            <p>整目录复制到备份区并写入 <code>wbvm-backup.json</code> 元数据；恢复时拒绝覆盖，需显式 <code>--force</code>。</p>
+          </div>
+          <div class="card">
+            <div class="icon">⌫</div>
+            <h3>策略清理</h3>
+            <p><code>--keep N</code> 保留最新若干版本，其余先改名再删除；默认预演，必须 <code>--yes</code> 才真正执行。</p>
+          </div>
+          <div class="card">
+            <div class="icon">⏻</div>
+            <h3>隔离启动</h3>
+            <p>直接调用 <code>WorkBuddy-app.exe</code> 并可传 <code>--user-data-dir</code>，用独立 profile 验证旧版本行为。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="how">
+        <h2>工作方式</h2>
+        <p class="sub">只读扫描在前，写操作在后，每一步都有落点。</p>
+        <div class="split">
+          <figure class="diagram" style="margin:0">
+            <svg viewBox="0 0 640 300" role="img" aria-label="wbvm 数据流示意图">
+              <defs>
+                <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                  <path d="M0,0 L10,5 L0,10 z" fill="currentColor" />
+                </marker>
+                <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#6ea8fe" stop-opacity=".22" />
+                  <stop offset="1" stop-color="#9d7bff" stop-opacity=".22" />
+                </linearGradient>
+              </defs>
+              <g font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="12" fill="#93a0b4">
+                <rect x="12" y="18" width="150" height="70" rx="10" fill="none" stroke="#232a36" />
+                <text x="87" y="46" text-anchor="middle" fill="#e9edf4" font-weight="600">安装目录</text>
+                <text x="87" y="66" text-anchor="middle">versions/*/</text>
+
+                <rect x="12" y="112" width="150" height="70" rx="10" fill="none" stroke="#232a36" />
+                <text x="87" y="140" text-anchor="middle" fill="#e9edf4" font-weight="600">app.asar</text>
+                <text x="87" y="160" text-anchor="middle">更新检查字符串</text>
+
+                <rect x="12" y="206" width="150" height="70" rx="10" fill="none" stroke="#232a36" />
+                <text x="87" y="234" text-anchor="middle" fill="#e9edf4" font-weight="600">备份区</text>
+                <text x="87" y="254" text-anchor="middle">%LOCALAPPDATA%</text>
+
+                <rect x="238" y="96" width="164" height="110" rx="12" fill="url(#g1)" stroke="#3b4a63" />
+                <text x="320" y="128" text-anchor="middle" fill="#e9edf4" font-weight="700">wbvm 内核</text>
+                <text x="320" y="150" text-anchor="middle">scanner / patcher</text>
+                <text x="320" y="170" text-anchor="middle">backup / launcher</text>
+                <text x="320" y="190" text-anchor="middle" font-size="11">流式扫描 · 4 MB 分块</text>
+
+                <rect x="478" y="34" width="150" height="62" rx="10" fill="none" stroke="#232a36" />
+                <text x="553" y="60" text-anchor="middle" fill="#e9edf4">CLI 表格</text>
+                <text x="553" y="80" text-anchor="middle" font-size="11">--json 机器可读</text>
+
+                <rect x="478" y="116" width="150" height="62" rx="10" fill="none" stroke="#232a36" />
+                <text x="553" y="142" text-anchor="middle" fill="#e9edf4">本地面板</text>
+                <text x="553" y="162" text-anchor="middle" font-size="11">127.0.0.1:4732</text>
+
+                <rect x="478" y="198" width="150" height="62" rx="10" fill="none" stroke="#232a36" />
+                <text x="553" y="224" text-anchor="middle" fill="#e9edf4">启动 / 补丁</text>
+                <text x="553" y="244" text-anchor="middle" font-size="11">等长覆盖 · 可还原</text>
+
+                <g stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)" color="#3f4d63">
+                  <path d="M162 53 H 232" />
+                  <path d="M162 147 H 232" />
+                  <path d="M162 241 H 200 V 186 H 232" />
+                  <path d="M402 128 H 436 V 66 H 472" />
+                  <path d="M402 150 H 472" />
+                  <path d="M402 176 H 436 V 228 H 472" />
+                </g>
+              </g>
+            </svg>
+            <figcaption>读取路径不做任何写入；写入前先备份，失败自动回滚。</figcaption>
+          </figure>
+
+          <div>
+            <ul class="checks">
+              <li>自动发现安装根：<code>C:\Program Files\WorkBuddy</code>、<code>D:/E:/F:</code> 同名目录、<code>%LOCALAPPDATA%\Programs</code>。</li>
+              <li>183 MB 的 <code>app.asar</code> 用 4 MB 分块流式扫描，命中位置精确定位到字节偏移。</li>
+              <li>补丁只覆盖 20 字节（<code>update</code> → <code>updatx</code>），文件长度与 asar 头部结构不变。</li>
+              <li>删除旧版本走「先改名到 <code>.wbvm-trash-*</code> 再删」，避免占用文件删一半。</li>
+              <li>面板仅绑定 <code>127.0.0.1</code>，不监听网卡，数据不出机器。</li>
+            </ul>
+            <div class="note" style="margin-top:18px">
+              <b>补丁是什么：</b>WorkBuddy 的更新检查地址是 <code>/v2/update?platform=</code>。把它等长改成
+              <code>/v2/updatx?platform=</code> 后，客户端请求落到不存在的路径，更新检查自然失效——这也是官方升级后需要重新打补丁的原因。
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart">
+        <h2>快速开始</h2>
+        <p class="sub">需要 Node 18.17+。不需要 npm install。</p>
+        <div class="code-head">
+          <span>终端 · PowerShell / CMD / bash</span>
+          <button data-copy="#code1">复制</button>
+        </div>
+        <pre id="code1"><span class="cmt"># 1. 取得代码</span>
+<span class="cmd">git clone</span> https://github.com/41156940-maker/wb-version-manager.git
+<span class="cmd">cd</span> wb-version-manager
+
+<span class="cmt"># 2. 扫描本机版本（自动发现安装根）</span>
+<span class="cmd">node</span> bin/wbvm.mjs scan
+
+<span class="cmt"># 输出示例</span>
+<span class="out">   版本    目录    体积    文件数  安装时间           自动更新
+ *  5.12.3  5.12.3  1.2 GB  7466    2026-12-03 01:57   自动更新开启</span>
+
+<span class="cmt"># 3. 起本地只读面板</span>
+<span class="cmd">node</span> bin/wbvm.mjs serve --port 4732
+<span class="cmt"># → http://127.0.0.1:4732</span></pre>
+
+        <div class="code-head" style="margin-top:18px">
+          <span>作为全局命令使用</span>
+          <button data-copy="#code2">复制</button>
+        </div>
+        <pre id="code2"><span class="cmd">npm</span> link          <span class="cmt"># 之后可直接用 wbvm</span>
+<span class="cmd">wbvm</span> scan
+<span class="cmd">wbvm</span> info 5.12.3
+<span class="cmd">wbvm</span> backup 5.12.3
+<span class="cmd">wbvm</span> prune --keep 2 --dry-run</pre>
+      </section>
+
+      <section id="commands">
+        <h2>命令一览</h2>
+        <p class="sub">所有命令都支持 <code>--root &lt;安装根&gt;</code> 与 <code>--json</code>。</p>
+        <table class="cmds">
+          <thead>
+            <tr><th style="width:210px">命令</th><th>作用</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>wbvm scan</code></td><td>列出全部版本：版本号、目录、体积、文件数、安装时间、自动更新状态</td></tr>
+            <tr><td><code>wbvm info &lt;版本&gt;</code></td><td>单版本详情：清单校验、Chromium 内核、asar 大小与补丁状态</td></tr>
+            <tr><td><code>wbvm launch &lt;版本&gt;</code></td><td>直接启动该版本，可加 <code>--user-data-dir</code> 隔离配置</td></tr>
+            <tr><td><code>wbvm backup &lt;版本&gt;</code></td><td>整目录备份，写入元数据，可 <code>--dest</code> 指定位置</td></tr>
+            <tr><td><code>wbvm backups</code> / <code>restore</code></td><td>列出备份 / 从备份恢复（默认拒绝覆盖）</td></tr>
+            <tr><td><code>wbvm prune --keep N</code></td><td>清理旧版本，默认预演，<code>--yes</code> 执行，<code>--protect</code> 保护指定版本</td></tr>
+            <tr><td><code>wbvm patch &lt;版本&gt; | --all</code></td><td>等长字节补丁禁用自动更新，先备份，<code>--dry-run</code> 预演</td></tr>
+            <tr><td><code>wbvm unpatch</code></td><td>用最近的 asar 备份还原</td></tr>
+            <tr><td><code>wbvm serve</code></td><td>本地只读面板，支持备份与启动按钮</td></tr>
+            <tr><td><code>wbvm doctor</code></td><td>环境、安装根、补丁状态自检</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="safety">
+        <h2>安全边界</h2>
+        <p class="sub">这个工具的写操作只有三类：备份、删除旧版本、覆盖 asar 20 字节。三者都能还原。</p>
+        <div class="grid">
+          <div class="card">
+            <h3>先备份再动手</h3>
+            <p>补丁前自动生成 <code>app.asar.bak-noautoupdate-&lt;时间戳&gt;</code>；恢复只需一条 <code>unpatch</code>。</p>
+          </div>
+          <div class="card">
+            <h3>删除必须显式确认</h3>
+            <p><code>prune</code> 默认 dry-run；真正删除要求 <code>--yes</code>，且先改名再删，失败不留半截目录。</p>
+          </div>
+          <div class="card">
+            <h3>不碰配置文件与账号数据</h3>
+            <p>工具只读安装目录，不读取 <code>%APPDATA%\WorkBuddy</code> 里的会话、令牌或设置。</p>
+          </div>
+        </div>
+        <div class="note" style="margin-top:16px">
+          <b>免责：</b>对客户端二进制做修改会影响官方更新的正常流程。请用于自有设备的版本排查与留存，重要环境保留原始备份，并遵守软件许可协议。
+        </div>
+      </section>
+
+      <footer>
+        <span>MIT © 2026 41156940-maker</span>
+        <span>
+          <a href="https://github.com/41156940-maker/wb-version-manager">仓库</a> ·
+          <a href="https://github.com/41156940-maker/wb-version-manager/issues">问题反馈</a>
+        </span>
+      </footer>
+    </main>
+
+    <script>
+      document.querySelectorAll("button[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const el = document.querySelector(btn.dataset.copy);
+          if (!el) return;
+          try {
+            await navigator.clipboard.writeText(el.innerText.replace(/\u00a0/g, " "));
+            const old = btn.textContent;
+            btn.textContent = "已复制";
+            setTimeout(() => (btn.textContent = old), 1500);
+          } catch {
+            btn.textContent = "复制失败";
+            setTimeout(() => (btn.textContent = "复制"), 1500);
+          }
+        });
+      });
+    </script>
+  </body>
+</html>

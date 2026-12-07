@@ -1,0 +1,121 @@
+# wb-version-manager
+
+[![Pages](https://img.shields.io/badge/docs-GitHub%20Pages-2563eb)](https://41156940-maker.github.io/wb-version-manager/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%3E%3D18.17-339933)](package.json)
+
+WorkBuddy desktop client **version manager** for Windows: scan every installed version, audit disk usage and auto-update state, back up whole version directories, prune old builds under an explicit policy, launch a specific build with an isolated profile, and toggle the client's update check with a byte-length-preserving patch that can be rolled back.
+
+Zero npm dependencies. Node 18.17+.
+
+中文说明见文末。
+
+```
+$ wbvm scan
+
+安装根：F:\Program Files\WorkBuddy
+   版本    目录    体积    文件数  安装时间           自动更新
+ *  5.12.3  5.12.3  1.2 GB  7466    2026-12-03 01:57   自动更新开启
+
+  共 1 个版本，占用 1.2 GB；活跃版本（launcher 默认取最新）：5.12.3
+```
+
+## Why
+
+Electron clients keep each build in `versions/<x.y.z>/`. Old builds are never removed, and a single WorkBuddy install is around **1.2 GB / 7,466 files**. Meanwhile the update check lives inside a 183 MB `app.asar`, so anything that wants to inspect or change it must not load the whole file into memory, and must not re-pack the archive (that breaks `unpacked` metadata and integrity blocks).
+
+`wbvm` handles both: chunked streaming scan over the asar, and a 20-byte in-place substitution.
+
+## Install
+
+```bash
+git clone https://github.com/41156940-maker/wb-version-manager.git
+cd wb-version-manager
+node bin/wbvm.mjs scan          # no npm install needed
+```
+
+Optional global command:
+
+```bash
+npm link        # then: wbvm scan
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `wbvm scan` | List every installed version: version, dir, size, file count, install time, auto-update state |
+| `wbvm info <ver>` | One version in detail: manifest, Chromium build, asar size and patch state |
+| `wbvm launch <ver>` | Start that build directly; `--user-data-dir <dir>` isolates the profile |
+| `wbvm backup <ver>` | Copy the whole version dir into the backup area with metadata |
+| `wbvm backups` | List backups |
+| `wbvm restore <name>` | Restore a backup into `versions/` (refuses to overwrite without `--force`) |
+| `wbvm prune --keep N` | Drop older builds; dry-run by default, `--yes` to execute, `--protect <ver>` to pin |
+| `wbvm patch <ver> \| --all` | Disable the update check with an equal-length byte patch; `--dry-run` previews |
+| `wbvm unpatch [ver]` | Restore `app.asar` from the latest backup |
+| `wbvm serve` | Local read-only dashboard at `127.0.0.1:4732` |
+| `wbvm doctor` | Environment, install root and patch-state self check |
+
+Global flags: `--root <install root>`, `--json`.
+
+## How the patch works
+
+The client builds its update feed URL as:
+
+```
+/v2/update?platform=<client>-<arch>&version=<current>
+```
+
+`wbvm` replaces the path segment in place:
+
+```
+/v2/update?platform=   →   /v2/updatx?platform=
+```
+
+Both strings are 20 bytes, so every downstream byte offset, the asar header and the integrity structure stay valid — no repacking. Writes use `pwrite` at the recorded offsets on a `r+` handle, after copying the original to `app.asar.bak-noautoupdate-<timestamp>`; any write error triggers an automatic full restore from that backup.
+
+Because `wbvm` locates the string by scanning, it also reports the current state per version (`original` / `patched` / `unknown`), which is how you tell whether an official upgrade silently re-enabled updates.
+
+## Design notes
+
+- **Streaming, not slurping.** `findOccurrences()` reads the asar in 4 MB chunks with a `needle.length - 1` overlap, so hits that straddle a chunk boundary are still found. Peak memory stays at one chunk regardless of file size.
+- **Deletion is two-phase.** `prune` renames a version dir to `.wbvm-trash-<stamp>` before removing it, so a locked file aborts the operation without leaving a half-deleted build.
+- **Read-only by default.** `prune` without `--yes` only prints the plan. The dashboard binds to `127.0.0.1` only and exposes just report / backup / launch.
+- **Nothing outside the install dir.** Session data, tokens and settings under `%APPDATA%\WorkBuddy` are never read.
+
+## Layout
+
+```
+bin/wbvm.mjs        CLI entry (arg parsing, table output, dispatch)
+src/scanner.mjs     install-root discovery, manifest parsing, per-version inspection
+src/patcher.mjs     streaming search, byte patch, backup/restore of app.asar
+src/backup.mjs      full-dir backup, listing, restore, policy prune
+src/launcher.mjs    spawn a specific build with an optional isolated profile
+src/server.mjs      zero-dependency HTTP server + JSON API for the dashboard
+web/index.html      local dashboard (light/dark aware)
+docs/index.html     GitHub Pages landing page
+tests/run.mjs       node:test-free assertion suite (15 checks, temp fixtures)
+```
+
+## Tests
+
+```bash
+node tests/run.mjs
+```
+
+The suite builds a fake install root in the system temp dir (two versions, a synthetic asar with two needle hits), then verifies scanning, streaming offsets, patch idempotence, byte-length invariance, restore, backup metadata, overwrite protection and prune dry-run semantics. It never touches a real WorkBuddy installation.
+
+## Caveats
+
+- Windows-oriented: path discovery and launching assume the Windows layout. Read-only commands work elsewhere.
+- Modifying the client binary affects its official update flow. Use it on machines you own, keep the backups, and respect the software license.
+
+## 中文速览
+
+- **用途**：清点本机 WorkBuddy 的所有版本，看体积 / 文件数 / 安装时间 / 自动更新状态；备份、恢复、按策略清理；隔离 profile 启动指定版本。
+- **零依赖**：只要 Node 18.17+，`node bin/wbvm.mjs scan` 直接跑，无需 `npm install`。
+- **补丁**：`wbvm patch --all` 把 `/v2/update?platform=` 等长改成 `/v2/updatx?platform=`，只覆盖 20 字节、不重打包 asar、先备份后写入、失败自动回滚；`wbvm unpatch` 一键还原。
+- **安全**：删除默认预演，必须 `--yes`；面板只绑 `127.0.0.1`；不读账号与会话数据。
+- **实测**：本机 5.12.3 版本目录 1.2 GB / 7,466 文件，183 MB 的 `app.asar` 扫描约 2.5 秒完成（含体积统计）。
+
+MIT © 2026 41156940-maker

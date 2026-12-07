@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { inspectVersion, resolveRoot, scan, scanVersions } from "../src/scanner.mjs";
+import { detectPatch, findOccurrences, patchAsar, restoreAsar } from "../src/patcher.mjs";
+import { backupVersion, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
+import { compareVersion, humanSize } from "../src/util.mjs";
+
+const TMP = path.join(os.tmpdir(), `wbvm-test-${process.pid}-${Date.now()}`);
+const ROOT = path.join(TMP, "WorkBuddy");
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    passed += 1;
+    console.log(`  ok   ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.log(`  FAIL ${name}`);
+    console.log(`       ${err.message}`);
+  }
+}
+
+function makeVersion(dirName, version, { needle = 2, extra = "" } = {}) {
+  const dir = path.join(ROOT, "versions", dirName);
+  fs.mkdirSync(path.join(dir, "resources"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "WorkBuddy-app.exe"), "stub-exe");
+  fs.writeFileSync(path.join(dir, "version"), "37.10.3-43");
+  fs.mkdirSync(path.join(dir, "locales"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "locales", "en-US.pak"), extra || "x".repeat(1024));
+  const manifest = {
+    version: "1",
+    appVersion: version,
+    generatedAt: "2026-12-02T17:54:29.226Z",
+    fileCount: 3,
+    files: ["WorkBuddy-app.exe", "resources/app.asar"],
+  };
+  fs.writeFileSync(path.join(dir, "resources", "install-manifest.json"), JSON.stringify(manifest, null, 2));
+  // asar 里放两处更新检查字符串 + 填充，模拟真实布局中的大文件偏移
+  const pad = "A".repeat(4096);
+  const body =
+    `${pad}/v2/update?platform=` + "x".repeat(10) + pad + "/v2/update?platform=" + "y".repeat(10) + pad;
+  fs.writeFileSync(path.join(dir, "resources", "app.asar"), body, "latin1");
+  return dir;
+}
+
+console.log("wb-version-manager / tests\n");
+fs.rmSync(TMP, { recursive: true, force: true });
+makeVersion("5.1.0", "5.1.0");
+makeVersion("5.2.0", "5.2.0");
+const fakeAsar = path.join(ROOT, "versions", "5.1.0", "resources", "app.asar");
+const originalSize = fs.statSync(fakeAsar).size;
+
+test("compareVersion 语义化排序", () => {
+  assert.equal(compareVersion("5.12.3", "5.2.0"), 1);
+  assert.equal(compareVersion("5.2.0", "5.2.0"), 0);
+  assert.equal(compareVersion("5.9.0", "5.10.0"), -1);
+});
+
+test("humanSize", () => {
+  assert.equal(humanSize(0), "0 B");
+  assert.equal(humanSize(1536), "1.5 KB");
+});
+
+test("resolveRoot 识别安装根", () => {
+  assert.equal(resolveRoot(ROOT), path.resolve(ROOT));
+});
+
+test("scanVersions 扫描到两个版本并降序", () => {
+  const list = scanVersions(ROOT);
+  assert.equal(list.length, 2);
+  assert.deepEqual(list.map((v) => v.version), ["5.2.0", "5.1.0"]);
+  assert.equal(list[0].hasAppExe, true);
+  assert.equal(list[0].manifestOk, true);
+  assert.ok(list[0].bytes > 0);
+});
+
+test("scan 报告汇总字段", () => {
+  const r = scan(ROOT);
+  assert.equal(r.count, 2);
+  assert.equal(r.active, "5.2.0");
+  assert.ok(r.totalBytes > 0);
+});
+
+test("inspectVersion 读到 Chromium 版本", () => {
+  const v = inspectVersion(ROOT, "5.1.0");
+  assert.equal(v.chromedir, "37.10.3-43");
+  assert.equal(v.asar.exists, true);
+});
+
+test("findOccurrences 命中全部位置", () => {
+  const hits = findOccurrences(fakeAsar);
+  assert.equal(hits.length, 2);
+  assert.ok(hits[0] < hits[1]);
+});
+
+test("detectPatch 初始为 original", () => {
+  assert.equal(detectPatch(fakeAsar).state, "original");
+});
+
+test("patchAsar 等长替换且命中 2 处", () => {
+  const r = patchAsar(fakeAsar);
+  assert.equal(r.ok, true);
+  assert.equal(r.changed, 2);
+  assert.equal(fs.statSync(fakeAsar).size, originalSize);
+  assert.equal(detectPatch(fakeAsar).state, "patched");
+  assert.ok(fs.existsSync(r.backup));
+});
+
+test("patchAsar 幂等：已补丁返回 alreadyPatched", () => {
+  const r = patchAsar(fakeAsar);
+  assert.equal(r.alreadyPatched, true);
+  assert.equal(r.changed, 0);
+});
+
+test("restoreAsar 还原回 original", () => {
+  const r = restoreAsar(fakeAsar);
+  assert.equal(r.ok, true);
+  assert.equal(detectPatch(fakeAsar).state, "original");
+  assert.equal(fs.statSync(fakeAsar).size, originalSize);
+});
+
+test("backupVersion + listBackups", () => {
+  const v = inspectVersion(ROOT, "5.1.0");
+  const dest = path.join(TMP, "backups");
+  const r = backupVersion(v, { destDir: dest });
+  assert.equal(r.ok, true);
+  assert.ok(r.files >= 3);
+  const list = listBackups(dest);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].version, "5.1.0");
+});
+
+test("restoreBackup 目标已存在时拒绝", () => {
+  const dest = path.join(TMP, "backups");
+  const b = listBackups(dest)[0];
+  assert.throws(() => restoreBackup(b.path, path.join(ROOT, "versions")), /目标已存在/);
+});
+
+test("pruneVersions dry-run 不改动磁盘", () => {
+  const before = fs.readdirSync(path.join(ROOT, "versions")).length;
+  const r = pruneVersions(scanVersions(ROOT), { keep: 1, dryRun: true });
+  assert.equal(r.removed.length, 1);
+  assert.equal(r.retained.length, 1);
+  assert.equal(fs.readdirSync(path.join(ROOT, "versions")).length, before);
+});
+
+test("pruneVersions 保留最新版本后删除旧版本", () => {
+  const r = pruneVersions(scanVersions(ROOT), { keep: 1 });
+  assert.equal(r.removed.length, 1);
+  const left = fs.readdirSync(path.join(ROOT, "versions"));
+  assert.deepEqual(left, ["5.2.0"]);
+});
+
+fs.rmSync(TMP, { recursive: true, force: true });
+console.log(`\n结果：${passed} 通过，${failed} 失败`);
+process.exit(failed ? 1 : 0);

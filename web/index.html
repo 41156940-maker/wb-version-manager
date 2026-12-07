@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wb-version-manager · 本地面板</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --panel: #ffffff;
+        --text: #16181d;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --brand: #2563eb;
+        --ok: #15803d;
+        --warn: #b45309;
+        --danger: #b91c1c;
+        --chip: #eef2ff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f1115;
+          --panel: #171a20;
+          --text: #e8eaee;
+          --muted: #9aa1ad;
+          --line: #262b34;
+          --brand: #60a5fa;
+          --ok: #4ade80;
+          --warn: #fbbf24;
+          --danger: #f87171;
+          --chip: #1e2633;
+        }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 18px 24px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+        position: sticky;
+        top: 0;
+        z-index: 5;
+      }
+      h1 { font-size: 16px; margin: 0; letter-spacing: .2px; }
+      h1 span { color: var(--muted); font-weight: 400; margin-left: 8px; }
+      .actions { display: flex; gap: 8px; align-items: center; }
+      button {
+        font: inherit;
+        padding: 6px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--brand); color: var(--brand); }
+      button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+      button.primary:hover { filter: brightness(1.08); color: #fff; }
+      main { padding: 20px 24px 48px; max-width: 1180px; margin: 0 auto; }
+      .meta {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        gap: 12px;
+        margin-bottom: 18px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+      .card .k { color: var(--muted); font-size: 12px; }
+      .card .v { font-size: 16px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+      table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 12px; overflow: hidden; }
+      th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+      th { font-size: 12px; color: var(--muted); font-weight: 500; background: var(--chip); }
+      tr:last-child td { border-bottom: none; }
+      .chip {
+        display: inline-block;
+        padding: 1px 8px;
+        border-radius: 999px;
+        font-size: 12px;
+        border: 1px solid var(--line);
+        background: var(--chip);
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+      .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+      .chip.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+      .ver { font-weight: 600; font-variant-numeric: tabular-nums; }
+      .path { color: var(--muted); font-size: 12px; word-break: break-all; max-width: 380px; }
+      .empty { padding: 28px; text-align: center; color: var(--muted); background: var(--panel); border: 1px dashed var(--line); border-radius: 12px; }
+      #toast {
+        position: fixed;
+        left: 50%;
+        bottom: 28px;
+        transform: translateX(-50%) translateY(12px);
+        background: var(--text);
+        color: var(--bg);
+        padding: 9px 16px;
+        border-radius: 10px;
+        font-size: 13px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity .18s, transform .18s;
+        max-width: 80vw;
+      }
+      #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+      .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+      .row-actions button { padding: 3px 9px; font-size: 12px; }
+      footer { color: var(--muted); font-size: 12px; margin-top: 16px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>wb-version-manager<span>本地只读视图 · 127.0.0.1</span></h1>
+      <div class="actions">
+        <button id="refresh">刷新</button>
+        <button class="primary" id="copy-json">复制 JSON</button>
+      </div>
+    </header>
+
+    <main>
+      <div class="meta" id="meta"></div>
+      <div id="list"></div>
+      <footer id="foot">数据仅在本机读取，不上传。</footer>
+    </main>
+
+    <div id="toast"></div>
+
+    <script>
+      let lastReport = null;
+      const $ = (s) => document.querySelector(s);
+      const toast = (msg) => {
+        const el = $("#toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        clearTimeout(toast._t);
+        toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+      };
+      const fmt = (ms) => {
+        if (!ms) return "-";
+        const d = new Date(ms);
+        const p = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      };
+      const esc = (s) =>
+        String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+
+      function card(k, v) {
+        return `<div class="card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`;
+      }
+
+      function patchChip(state) {
+        if (state === true) return '<span class="chip ok">已禁用自动更新</span>';
+        if (state === false) return '<span class="chip warn">自动更新开启</span>';
+        return '<span class="chip">未知</span>';
+      }
+
+      async function load() {
+        try {
+          const res = await fetch("/api/report", { cache: "no-store" });
+          const data = await res.json();
+          lastReport = data;
+          render(data);
+        } catch (e) {
+          $("#list").innerHTML = `<div class="empty">读取失败：${esc(e.message)}<br>请确认服务仍在运行。</div>`;
+        }
+      }
+
+      function render(data) {
+        $("#meta").innerHTML = [
+          card("安装根", data.root || "未找到"),
+          card("版本数", String(data.count)),
+          card("总体积", data.totalHuman || `${data.totalBytes} B`),
+          card("活跃版本", data.active || "-"),
+          card("备份", data.backupDir || "-"),
+        ].join("");
+
+        if (!data.versions.length) {
+          $("#list").innerHTML = '<div class="empty">versions 目录下没有可用版本。<br>用 <code>wbvm scan --root &lt;安装根&gt;</code> 指定路径。</div>';
+          return;
+        }
+
+        const rows = data.versions
+          .map(
+            (v) => `<tr>
+              <td class="ver">${esc(v.version)}${v.active ? ' <span class="chip ok">活跃</span>' : ""}</td>
+              <td class="path">${esc(v.dirName)}</td>
+              <td>${esc(v.humanBytes)}</td>
+              <td>${esc(v.files)}</td>
+              <td>${esc(fmt(v.installedAt))}</td>
+              <td>${patchChip(v.autoUpdatePatched)}</td>
+              <td>
+                <div class="row-actions">
+                  <button data-act="backup" data-dir="${esc(v.dirName)}">备份</button>
+                  <button data-act="launch" data-dir="${esc(v.dirName)}">启动</button>
+                </div>
+              </td>
+            </tr>`
+          )
+          .join("");
+
+        $("#list").innerHTML = `<table>
+          <thead><tr><th>版本</th><th>目录</th><th>体积</th><th>文件数</th><th>安装时间</th><th>自动更新</th><th>操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+
+        $("#list").querySelectorAll("button[data-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const dirName = btn.dataset.dir;
+            const act = btn.dataset.act;
+            if (act === "launch" && !confirm(`直接启动 ${dirName}？会开一个新窗口。`)) return;
+            btn.disabled = true;
+            try {
+              const res = await fetch(`/api/${act}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ dirName }),
+              });
+              const out = await res.json();
+              if (out.error) throw new Error(out.error);
+              toast(act === "backup" ? `备份完成：${out.dest}` : `已启动，PID ${out.pid}`);
+              if (act === "backup") load();
+            } catch (e) {
+              toast(`失败：${e.message}`);
+            } finally {
+              btn.disabled = false;
+            }
+          });
+        });
+      }
+
+      $("#refresh").addEventListener("click", () => load());
+      $("#copy-json").addEventListener("click", async () => {
+        if (!lastReport) return;
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(lastReport, null, 2));
+          toast("已复制 JSON 报告");
+        } catch {
+          toast("复制失败，浏览器拒绝剪贴板权限");
+        }
+      });
+
+      load();
+      setInterval(load, 15000);
+    </script>
+  </body>
+</html>
