@@ -22,6 +22,7 @@
         --warn: #fbbf24;
         --code: #0d1117;
         --radius: 14px;
+        --nav-bg: rgba(11, 13, 16, .93);
       }
       @media (prefers-color-scheme: light) {
         :root {
@@ -34,6 +35,7 @@
           --brand: #2563eb;
           --brand-2: #7c3aed;
           --code: #0f172a;
+          --nav-bg: rgba(247, 248, 251, .94);
         }
       }
       * { box-sizing: border-box; }
@@ -50,8 +52,7 @@
       .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
       header.nav {
         position: sticky; top: 0; z-index: 20;
-        backdrop-filter: blur(10px);
-        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        background: var(--nav-bg);
         border-bottom: 1px solid var(--line);
       }
       .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 58px; }
