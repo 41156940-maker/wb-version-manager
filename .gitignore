@@ -7,3 +7,4 @@ app.asar.bak-noautoupdate-*
 .DS_Store
 Thumbs.db
 *.log
+.shots/
