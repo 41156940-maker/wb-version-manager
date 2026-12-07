@@ -86,6 +86,75 @@ export function createLock(root, { version, requirePatched = true } = {}) {
   return record;
 }
 
+/** 更新日志目录：%USERPROFILE%\.workbuddy\logs\update */
+export function updateLogDir() {
+  if (process.env.WBVM_UPDATE_LOG_DIR) return path.resolve(process.env.WBVM_UPDATE_LOG_DIR);
+  const home = process.env.USERPROFILE || os.homedir();
+  return path.join(home, ".workbuddy", "logs", "update");
+}
+
+function newestLogFile(dir) {
+  try {
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => /^update-.*\.log$/i.test(f))
+      .map((f) => {
+        const p = path.join(dir, f);
+        try {
+          return { path: p, mtimeMs: fs.statSync(p).mtimeMs };
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return files.length ? files[0].path : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 端到端证据：客户端自己写下的更新日志。
+ * 日志里每个客户端启动会打一行 `Session started at <ISO>`，据此取最后一个会话，
+ * 只统计该会话内 UpdateHttp 的结果——这才是"这一版 asar 真的被加载后"的行为。
+ *
+ * 返回 { file, sessionStart, status204, status404, lastStatus, pending, alive }
+ *  - pending=true 表示当前进程是锁定前启动的，日志还不能作为证据
+ *  - alive=true   表示该会话里仍出现 status=204（更新通道仍通）
+ */
+export function updateChannelEvidence(sinceIso, dir = updateLogDir()) {
+  const file = newestLogFile(dir);
+  const empty = { file, sessionStart: null, status204: 0, status404: 0, lastStatus: null, pending: true, alive: false };
+  if (!file) return empty;
+  let text = "";
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return empty;
+  }
+  const marks = [...text.matchAll(/Session started at (\S+)/g)];
+  if (!marks.length) return { ...empty, file };
+  const last = marks[marks.length - 1];
+  const body = marks.length ? text.slice(last.index) : text;
+  const sessionStart = last[1];
+  const statuses = [...body.matchAll(/status=(\d{3})/g)].map((m) => Number(m[1]));
+  const status204 = statuses.filter((s) => s === 204).length;
+  const status404 = statuses.filter((s) => s === 404).length;
+  const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
+  const startMs = Date.parse(sessionStart);
+  const pending = Number.isFinite(sinceMs) && Number.isFinite(startMs) ? startMs < sinceMs : false;
+  return {
+    file,
+    sessionStart,
+    status204,
+    status404,
+    lastStatus: statuses.length ? statuses[statuses.length - 1] : null,
+    pending,
+    alive: status204 > 0,
+  };
+}
+
 /**
  * 校验锁定状态。返回 { ok, checks[], fixes[] }。
  * checks: 每项 { name, level: 'ok'|'warn'|'fail', detail }
@@ -153,6 +222,37 @@ export function verifyLock() {
     fixes.push(`如需继续锁在 ${lock.version}：wbvm launch ${lock.version} 启动指定版本；或删除新版本目录（wbvm prune --keep 0 --protect ${lock.version}）。`);
   } else {
     checks.push({ name: "新版本目录", level: "ok", detail: "没有比锁定版本更新的目录" });
+  }
+
+  // 5. 端到端证据：客户端最新一次启动后，更新检查是被服务端拒绝（404）还是仍然成功（204）
+  const ev = updateChannelEvidence(lock.lockedAt);
+  if (!ev.file) {
+    checks.push({ name: "更新通道实测", level: "warn", detail: "找不到更新日志目录（客户端可能从未运行过）" });
+  } else if (ev.pending) {
+    checks.push({
+      name: "更新通道实测",
+      level: "warn",
+      detail: `当前客户端进程启动于 ${ev.sessionStart}，早于锁定时间；完全退出重启后才有新会话可判定`,
+    });
+  } else if (ev.alive) {
+    checks.push({
+      name: "更新通道实测",
+      level: "fail",
+      detail: `重启会话内仍出现 status=204 × ${ev.status204} —— 更新通道依然畅通`,
+    });
+    fixes.push("确认已完全退出客户端（含托盘）后重新启动；若新会话仍出现 204，说明还有第二条更新路径，需要用 wbvm lock --json 输出交给我继续查。");
+  } else if (ev.status404 > 0) {
+    checks.push({
+      name: "更新通道实测",
+      level: "ok",
+      detail: `重启会话内 status=404 × ${ev.status404}，无 204（会话起始 ${ev.sessionStart}）`,
+    });
+  } else {
+    checks.push({
+      name: "更新通道实测",
+      level: "warn",
+      detail: `重启会话内还没有发起更新检查（${ev.sessionStart}），稍后再复查一次`,
+    });
   }
 
   const ok = checks.every((c) => c.level !== "fail");
