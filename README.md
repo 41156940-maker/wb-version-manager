@@ -55,6 +55,8 @@ npm link        # then: wbvm scan
 | `wbvm unpatch [ver]` | Restore `app.asar` from the latest backup |
 | `wbvm lock [ver]` | Pin a version: patch if needed, record asar fingerprint and expectations |
 | `wbvm lock --verify` | Re-check the lock: patch still applied, no newer version directory |
+| `wbvm lock --config` | Configuration-only lock: write `startupForceAutoUpdate=false` into the client's own config (no asar write) |
+| `wbvm lock --config --revert` | Remove that config switch again |
 | `wbvm unlock` | Drop the lock record (does not restore asar) |
 | `wbvm serve` | Local read-only dashboard at `127.0.0.1:4732` |
 | `wbvm doctor` | Environment, install root and patch-state self check |
@@ -95,6 +97,26 @@ Because `wbvm` locates the string by scanning, it also reports the current state
 `wbvm lock --verify` re-runs four checks — version directory present, patch still applied, asar fingerprint, and no newer version directory appeared — and prints a concrete fix for every failure. Exit code is `1` when the lock is broken, so it can be wired into a scheduled task or a startup script.
 
 Worth knowing: a later `wbvm unpatch` (or a vendor reinstall) silently breaks the lock. That is exactly the case `--verify` exists for; it is not a background daemon and will not fight the client while it runs.
+
+## Configuration-only lock (no file injection)
+
+`wbvm lock --config` writes a single key into the client's own user-level config, `%USERPROFILE%\.workbuddy\app\app-config.json`:
+
+```json
+{ "startupForceAutoUpdate": false }
+```
+
+Why that works: `resolveStartupForceAutoPreference()` in `main/main-bootstrap.js` resolves this in strict precedence — **userSetting > remoteFeature > cachedSystemDefault > productBase**. With the user key present, the startup path logs `Startup force auto-update: enabled=false source=user-setting` and stops force-installing.
+
+What it deliberately does not do:
+
+- no byte written into `app.asar` (so integrity, file length and code signatures stay untouched);
+- no ACL / ownership change on `versions\` (so `VersionsGC` keeps working);
+- no service or scheduled task disabled.
+
+What still happens, and why it is fine: this build schedules `checkForUpdates()` unconditionally (initial at +30 s, then hourly), so `status=204` lines keep showing up in `update/update-*.log`. Those are checks, not installs. Installing a new build writes into `Program Files`, the client probes `versions-writable` and, when it is not writable, goes through `needsElevation` → elevated staging, i.e. a UAC prompt you can decline.
+
+`wbvm lock --verify` reports the config switch separately from the asar patch, and in config mode it judges the *log line* (`enabled=true|false source=…`) instead of expecting a 404.
 
 ## Design notes
 
