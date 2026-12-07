@@ -261,7 +261,7 @@ function cmdLock() {
     console.log(c.gray(`  锁定版本 ${lock.version}，建立于 ${fmtTime(Date.parse(lock.lockedAt))}`));
     for (const ch of checks) {
       const mark = ch.level === "ok" ? c.green("✔") : ch.level === "warn" ? c.yellow("!") : c.red("✖");
-      console.log(`  ${mark} ${ch.name.padEnd(12)} ${ch.detail}`);
+      console.log(`  ${mark} ${padEndWidth(ch.name, 14)} ${ch.detail}`);
     }
     if (fixes.length) {
       console.log(c.bold("\n  建议修复："));
