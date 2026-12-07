@@ -7,11 +7,13 @@ import { inspectVersion, resolveRoot, scan, scanVersions } from "../src/scanner.
 import { detectPatch, findOccurrences, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { backupVersion, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
 import { compareVersion, humanSize } from "../src/util.mjs";
-import { createLock, lockPath, readLock, removeLock, sha256File, verifyLock } from "../src/lock.mjs";
+import { createLock, lockPath, readLock, removeLock, sha256File, updateChannelEvidence, verifyLock } from "../src/lock.mjs";
 
 const TMP = path.join(os.tmpdir(), `wbvm-test-${process.pid}-${Date.now()}`);
 const ROOT = path.join(TMP, "WorkBuddy");
 process.env.WBVM_LOCK_FILE = path.join(TMP, "lock.json");
+const UPD_DIR = path.join(TMP, "updlogs");
+process.env.WBVM_UPDATE_LOG_DIR = UPD_DIR;
 let passed = 0;
 let failed = 0;
 
@@ -152,7 +154,7 @@ test("lock: 打补丁后建立锁定并通过校验", () => {
   const v = verifyLock();
   assert.equal(v.ok, true);
   assert.ok(v.checks.every((c) => c.level !== "fail"));
-  assert.equal(v.checks.length, 4);
+  assert.equal(v.checks.length, 5);
 });
 
 test("lock: asar 被还原后校验失败并给出修复建议", () => {
@@ -177,6 +179,67 @@ test("unlock: 移除锁定记录", () => {
   assert.equal(r.removed, true);
   assert.equal(readLock(), null);
   assert.ok(lockPath().endsWith("lock.json"));
+});
+
+function writeUpdateLog(sessions) {
+  fs.mkdirSync(UPD_DIR, { recursive: true });
+  const lines = [];
+  for (const s of sessions) {
+    lines.push("=".repeat(80), `  Session started at ${s.start}`, "=".repeat(80));
+    for (const st of s.statuses) {
+      lines.push(`[${s.start}] [INFO ] [UpdateHttp] done origin=https://www.workbuddy.cn via=node(direct) status=${st} elapsedMs=90`);
+    }
+  }
+  const p = path.join(UPD_DIR, "update-20990101.log");
+  fs.writeFileSync(p, lines.join("\n"), "utf8");
+  return p;
+}
+
+test("updateChannelEvidence: 重启会话只有 404 → 通道已堵", () => {
+  const start = new Date(Date.now() + 30_000).toISOString();
+  writeUpdateLog([{ start, statuses: [404, 404] }]);
+  const ev = updateChannelEvidence(new Date().toISOString());
+  assert.equal(ev.pending, false);
+  assert.equal(ev.alive, false);
+  assert.equal(ev.status404, 2);
+  assert.equal(ev.lastStatus, 404);
+});
+
+test("updateChannelEvidence: 重启会话仍有 204 → 通道仍通", () => {
+  const start = new Date(Date.now() + 30_000).toISOString();
+  writeUpdateLog([{ start, statuses: [404, 204] }]);
+  const ev = updateChannelEvidence(new Date().toISOString());
+  assert.equal(ev.alive, true);
+  assert.equal(ev.status204, 1);
+});
+
+test("updateChannelEvidence: 旧会话的 204 不计入最新会话", () => {
+  const oldStart = "2026-01-01T00:00:00.000Z";
+  const newStart = new Date(Date.now() + 30_000).toISOString();
+  writeUpdateLog([
+    { start: oldStart, statuses: [204] },
+    { start: newStart, statuses: [404] },
+  ]);
+  const ev = updateChannelEvidence(new Date().toISOString());
+  assert.equal(ev.sessionStart, newStart);
+  assert.equal(ev.status204, 0);
+  assert.equal(ev.alive, false);
+});
+
+test("updateChannelEvidence: 会话启动早于锁定时间 → pending", () => {
+  writeUpdateLog([{ start: "2026-01-01T00:00:00.000Z", statuses: [204] }]);
+  const ev = updateChannelEvidence(new Date().toISOString());
+  assert.equal(ev.pending, true);
+});
+
+test("lock --verify: 重启后仍出现 204 判定失败", () => {
+  const start = new Date(Date.now() + 30_000).toISOString();
+  writeUpdateLog([{ start, statuses: [204] }]);
+  createLock(ROOT, { version: "5.1.0" });
+  const v = verifyLock();
+  const ch = v.checks.find((c) => c.name === "更新通道实测");
+  assert.equal(ch.level, "fail");
+  assert.equal(v.ok, false);
 });
 
 test("pruneVersions dry-run 不改动磁盘", () => {
