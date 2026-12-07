@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { detectPatch } from "./patcher.mjs";
 import { activeVersion, scanVersions } from "./scanner.mjs";
+import { clearStartupForceAutoUpdate, readSwitchState, setStartupForceAutoUpdate } from "./appconfig.mjs";
 import { compareVersion, exists, readJson } from "./util.mjs";
 
 /**
@@ -54,7 +55,7 @@ export function sha256File(file) {
  * 建立锁定：选定版本 → 计算 asar 指纹 → 记录补丁期望。
  * 不负责写 asar（写盘需要管理员，由 patch 命令完成），只登记与校验。
  */
-export function createLock(root, { version, requirePatched = true } = {}) {
+export function createLock(root, { version, requirePatched = true, configGuard = false } = {}) {
   const versions = scanVersions(root);
   if (!versions.length) throw new Error("安装目录下没有可用版本");
   const target = version
@@ -80,6 +81,7 @@ export function createLock(root, { version, requirePatched = true } = {}) {
     expected: {
       mustStayPatched: requirePatched,
       forbidNewerVersions: true,
+      configStartupForceOff: configGuard,
     },
   };
   writeLock(record);
@@ -141,6 +143,10 @@ export function updateChannelEvidence(sinceIso, dir = updateLogDir()) {
   const statuses = [...body.matchAll(/status=(\d{3})/g)].map((m) => Number(m[1]));
   const status204 = statuses.filter((s) => s === 204).length;
   const status404 = statuses.filter((s) => s === 404).length;
+  const force = [...body.matchAll(/Startup force auto-update: enabled=(true|false) source=([\w-]+)/g)];
+  const forceLast = force.length
+    ? { enabled: force[force.length - 1][1] === "true", source: force[force.length - 1][2] }
+    : null;
   const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
   const startMs = Date.parse(sessionStart);
   const pending = Number.isFinite(sinceMs) && Number.isFinite(startMs) ? startMs < sinceMs : false;
@@ -150,6 +156,7 @@ export function updateChannelEvidence(sinceIso, dir = updateLogDir()) {
     status204,
     status404,
     lastStatus: statuses.length ? statuses[statuses.length - 1] : null,
+    forceAutoUpdate: forceLast,
     pending,
     alive: status204 > 0,
   };
@@ -224,7 +231,25 @@ export function verifyLock() {
     checks.push({ name: "新版本目录", level: "ok", detail: "没有比锁定版本更新的目录" });
   }
 
-  // 5. 端到端证据：客户端最新一次启动后，更新检查是被服务端拒绝（404）还是仍然成功（204）
+  // 5. 启动强制更新开关（纯配置层，不写程序文件）
+  if (lock.expected.configStartupForceOff) {
+    const sw = readSwitchState();
+    if (!exists(sw.file)) {
+      checks.push({ name: "启动强制更新开关", level: "fail", detail: `配置文件不存在：${sw.file}` });
+    } else if (sw.present && sw.enabled === false) {
+      checks.push({ name: "启动强制更新开关", level: "ok", detail: `startupForceAutoUpdate=false（${sw.file}）` });
+    } else if (sw.present && sw.enabled === true) {
+      checks.push({ name: "启动强制更新开关", level: "fail", detail: "startupForceAutoUpdate=true —— 启动阶段会再次强制升级" });
+      fixes.push("重新写关：wbvm lock --config（客户端每次重写配置都要复查一次）。");
+    } else {
+      checks.push({ name: "启动强制更新开关", level: "fail", detail: `键已被移除（客户端重写配置时裁掉），当前值 ${JSON.stringify(sw.raw)}` });
+      fixes.push("重新写关：wbvm lock --config。若每次重启都消失，说明该版本会重写 app-config，需要改成登录时守护（wbvm config-guard）。");
+    }
+  }
+
+  // 6. 端到端证据（按锁的方式判定）
+  //    patch 模式：更新请求应被服务端拒绝（404），不应再出现 204
+  //    config 模式：日志应出现 enabled=false source=user-setting；常规 204 属于预期，不判失败
   const ev = updateChannelEvidence(lock.lockedAt);
   if (!ev.file) {
     checks.push({ name: "更新通道实测", level: "warn", detail: "找不到更新日志目录（客户端可能从未运行过）" });
@@ -232,31 +257,71 @@ export function verifyLock() {
     checks.push({
       name: "更新通道实测",
       level: "warn",
-      detail: `当前客户端进程启动于 ${ev.sessionStart}，早于锁定时间；完全退出重启后才有新会话可判定`,
+      detail: `当前会话启动于 ${ev.sessionStart}，早于锁定时间；完全退出重启后才有新会话可判定`,
     });
-  } else if (ev.alive) {
-    checks.push({
-      name: "更新通道实测",
-      level: "fail",
-      detail: `重启会话内仍出现 status=204 × ${ev.status204} —— 更新通道依然畅通`,
-    });
-    fixes.push("确认已完全退出客户端（含托盘）后重新启动；若新会话仍出现 204，说明还有第二条更新路径，需要用 wbvm lock --json 输出交给我继续查。");
-  } else if (ev.status404 > 0) {
-    checks.push({
-      name: "更新通道实测",
-      level: "ok",
-      detail: `重启会话内 status=404 × ${ev.status404}，无 204（会话起始 ${ev.sessionStart}）`,
-    });
+  } else if (lock.expected.mustStayPatched) {
+    if (ev.alive) {
+      checks.push({
+        name: "更新通道实测",
+        level: "fail",
+        detail: `重启会话内仍出现 status=204 × ${ev.status204} —— 更新通道依然畅通`,
+      });
+      fixes.push("确认已完全退出客户端（含托盘）后重新启动；若新会话仍出现 204，说明还有第二条更新路径，用 wbvm lock --verify --json 输出继续查。");
+    } else if (ev.status404 > 0) {
+      checks.push({
+        name: "更新通道实测",
+        level: "ok",
+        detail: `重启会话内 status=404 × ${ev.status404}，无 204（会话起始 ${ev.sessionStart}）`,
+      });
+    } else {
+      checks.push({
+        name: "更新通道实测",
+        level: "warn",
+        detail: `重启会话内还没有发起更新检查（${ev.sessionStart}），稍后再复查一次`,
+      });
+    }
+  } else if (lock.expected.configStartupForceOff) {
+    const f = ev.forceAutoUpdate;
+    if (!f) {
+      checks.push({
+        name: "更新通道实测",
+        level: "warn",
+        detail: `本会话日志里没有"启动强制更新"判定记录（${ev.sessionStart}），可能尚未走到该阶段`,
+      });
+    } else if (f.enabled === false) {
+      checks.push({
+        name: "更新通道实测",
+        level: "ok",
+        detail: `enabled=false source=${f.source}（另有 status=204 × ${ev.status204} 属常规检查，不影响）`,
+      });
+    } else {
+      checks.push({
+        name: "更新通道实测",
+        level: "fail",
+        detail: `enabled=true source=${f.source} —— 启动阶段仍会强制升级`,
+      });
+      fixes.push("配置开关没被读到：确认 app-config.json 里的 startupForceAutoUpdate 为 false，且重启前该文件未被客户端覆盖。");
+    }
   } else {
     checks.push({
       name: "更新通道实测",
       level: "warn",
-      detail: `重启会话内还没有发起更新检查（${ev.sessionStart}），稍后再复查一次`,
+      detail: `锁定未声明更新策略（会话 ${ev.sessionStart}，204 × ${ev.status204}）`,
     });
   }
 
   const ok = checks.every((c) => c.level !== "fail");
   return { ok, lock, checks, fixes };
+}
+
+/** 只改期望值（例如撤销配置开关后），不动锁定版本与指纹 */
+export function updateLockExpected(patch) {
+  const lock = readLock();
+  if (!lock) return null;
+  lock.expected = { ...lock.expected, ...patch };
+  lock.updatedAt = new Date().toISOString();
+  writeLock(lock);
+  return lock;
 }
 
 export function removeLock() {
