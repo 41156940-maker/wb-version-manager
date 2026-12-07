@@ -360,6 +360,9 @@
             <tr><td><code>wbvm prune --keep N</code></td><td>清理旧版本，默认预演，<code>--yes</code> 执行，<code>--protect</code> 保护指定版本</td></tr>
             <tr><td><code>wbvm patch &lt;版本&gt; | --all</code></td><td>等长字节补丁禁用自动更新，先备份，<code>--dry-run</code> 预演</td></tr>
             <tr><td><code>wbvm unpatch</code></td><td>用最近的 asar 备份还原</td></tr>
+            <tr><td><code>wbvm lock</code></td><td>锁定版本：必要时打补丁，并记录 asar 指纹与期望状态</td></tr>
+            <tr><td><code>wbvm lock --verify</code></td><td>复查锁定：补丁是否被还原、是否冒出更新版本目录；返回码 1 表示已破坏</td></tr>
+            <tr><td><code>wbvm unlock</code></td><td>解除锁定（不还原 asar）</td></tr>
             <tr><td><code>wbvm serve</code></td><td>本地只读面板，支持备份与启动按钮</td></tr>
             <tr><td><code>wbvm doctor</code></td><td>环境、安装根、补丁状态自检</td></tr>
           </tbody>
