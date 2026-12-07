@@ -53,6 +53,9 @@ npm link        # then: wbvm scan
 | `wbvm prune --keep N` | Drop older builds; dry-run by default, `--yes` to execute, `--protect <ver>` to pin |
 | `wbvm patch <ver> \| --all` | Disable the update check with an equal-length byte patch; `--dry-run` previews |
 | `wbvm unpatch [ver]` | Restore `app.asar` from the latest backup |
+| `wbvm lock [ver]` | Pin a version: patch if needed, record asar fingerprint and expectations |
+| `wbvm lock --verify` | Re-check the lock: patch still applied, no newer version directory |
+| `wbvm unlock` | Drop the lock record (does not restore asar) |
 | `wbvm serve` | Local read-only dashboard at `127.0.0.1:4732` |
 | `wbvm doctor` | Environment, install root and patch-state self check |
 
@@ -75,6 +78,23 @@ The client builds its update feed URL as:
 Both strings are 20 bytes, so every downstream byte offset, the asar header and the integrity structure stay valid — no repacking. Writes use `pwrite` at the recorded offsets on a `r+` handle, after copying the original to `app.asar.bak-noautoupdate-<timestamp>`; any write error triggers an automatic full restore from that backup.
 
 Because `wbvm` locates the string by scanning, it also reports the current state per version (`original` / `patched` / `unknown`), which is how you tell whether an official upgrade silently re-enabled updates.
+
+## Locking a version
+
+`wbvm lock` answers a different question than `patch`. `patch` changes bytes once; `lock` records **what the machine is supposed to look like** and lets you prove later that it still does:
+
+```json
+{
+  "version": "5.12.3",
+  "path": "F:\\Program Files\\WorkBuddy\\versions\\5.12.3",
+  "asar": { "size": 183682347, "sha256": "8c2d0f60…", "state": "patched", "patched": true },
+  "expected": { "mustStayPatched": true, "forbidNewerVersions": true }
+}
+```
+
+`wbvm lock --verify` re-runs four checks — version directory present, patch still applied, asar fingerprint, and no newer version directory appeared — and prints a concrete fix for every failure. Exit code is `1` when the lock is broken, so it can be wired into a scheduled task or a startup script.
+
+Worth knowing: a later `wbvm unpatch` (or a vendor reinstall) silently breaks the lock. That is exactly the case `--verify` exists for; it is not a background daemon and will not fight the client while it runs.
 
 ## Design notes
 
