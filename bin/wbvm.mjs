@@ -3,7 +3,8 @@ import path from "node:path";
 
 import { backupVersion, defaultBackupDir, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
 import { launchVersion } from "../src/launcher.mjs";
-import { createLock, lockPath, removeLock, verifyLock } from "../src/lock.mjs";
+import { createLock, lockPath, removeLock, updateLockExpected, verifyLock } from "../src/lock.mjs";
+import { clearStartupForceAutoUpdate, setStartupForceAutoUpdate } from "../src/appconfig.mjs";
 import { detectPatch, listAsarBackups, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { activeVersion, resolveRoot, scan, scanVersions } from "../src/scanner.mjs";
 import { c, fmtTime, humanSize, padEndWidth, table } from "../src/util.mjs";
@@ -272,6 +273,45 @@ function cmdLock() {
     return;
   }
 
+  if (has("--config")) {
+    const dryRun = has("--dry-run");
+    if (has("--revert")) {
+      const r = clearStartupForceAutoUpdate({ dryRun });
+      header(dryRun ? "预演：撤销启动强制更新开关" : "已撤销启动强制更新开关");
+      console.log(`  ${c.gray(padEndWidth("配置文件", 14))} ${r.path}`);
+      console.log(`  ${c.gray(padEndWidth("写入前", 14))} ${JSON.stringify(r.before)}`);
+      if (r.backup) console.log(`  ${c.gray(padEndWidth("备份", 14))} ${path.basename(r.backup)}`);
+      if (!dryRun) updateLockExpected({ configStartupForceOff: false });
+      console.log(c.gray("\n  撤销后客户端会退回远端/产品默认判定，可能重新开启启动强制更新。"));
+      return;
+    }
+    const r = setStartupForceAutoUpdate(false, { dryRun });
+    header(dryRun ? "预演：关闭启动强制更新（未写入）" : "已关闭启动强制更新");
+    const rows = [
+      ["配置文件", r.path],
+      ["写入前", JSON.stringify(r.before)],
+      ["写入后", r.changed ? "false" : `${JSON.stringify(r.before)}（已是目标值，未改动）`],
+      ["备份", r.backup ? path.basename(r.backup) : "-"],
+      ["生效条件", "完全退出客户端（含托盘）后重新启动"],
+    ];
+    for (const [k, v] of rows) console.log(`  ${c.gray(padEndWidth(k, 14))} ${v}`);
+    if (!dryRun) {
+      const root0 = requireRoot();
+      const rec = createLock(root0, {
+        version: positional[0],
+        requirePatched: false,
+        configGuard: true,
+      });
+      console.log(
+        c.gray(
+          `\n  锁定记录已更新：${rec.version}，期望 启动强制更新=关${rec.expected.mustStayPatched ? "，asar 保持 patched" : ""}`
+        )
+      );
+    }
+    console.log(c.gray("\n  重启后复查：wbvm lock --verify      撤销：wbvm lock --config --revert"));
+    return;
+  }
+
   const root = requireRoot();
   const versions = scanVersions(root);
   if (!versions.length) die("没有可用版本");
@@ -367,7 +407,9 @@ function usage() {
   patch <版本> | --all    等长字节补丁禁用自动更新（--dry-run 预演）
   unpatch [版本]          还原 asar 备份
   lock [版本]             锁定版本：必要时打补丁 + 记录 asar 指纹与期望状态
-  lock --verify           复查锁定是否被破坏（补丁被还原 / 出现新版本）
+  lock --config           只关配置开关 startupForceAutoUpdate（不写 asar）
+  lock --config --revert  撤销该配置开关
+  lock --verify           复查锁定是否被破坏（配置被移除 / 补丁被还原 / 出现新版本）
   unlock                  解除锁定（不还原 asar）
   serve                   启动本地 Web 面板（--port 4732）
   doctor                  环境与补丁状态检查
