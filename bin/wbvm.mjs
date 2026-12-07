@@ -3,9 +3,10 @@ import path from "node:path";
 
 import { backupVersion, defaultBackupDir, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
 import { launchVersion } from "../src/launcher.mjs";
+import { createLock, lockPath, removeLock, verifyLock } from "../src/lock.mjs";
 import { detectPatch, listAsarBackups, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { activeVersion, resolveRoot, scan, scanVersions } from "../src/scanner.mjs";
-import { c, fmtTime, humanSize, table } from "../src/util.mjs";
+import { c, fmtTime, humanSize, padEndWidth, table } from "../src/util.mjs";
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
@@ -245,6 +246,87 @@ function cmdUnpatch() {
   }
 }
 
+function cmdLock() {
+  if (has("--verify")) {
+    const { ok, lock, checks, fixes } = verifyLock();
+    if (asJson) {
+      console.log(JSON.stringify({ ok, lock, checks, fixes }, null, 2));
+      return;
+    }
+    header(`锁定校验（${lockPath()}）`);
+    if (!lock) {
+      console.log(c.red(`  ✖ 尚未建立锁定。先运行：wbvm lock ${positional[0] || "<版本>"}`));
+      return;
+    }
+    console.log(c.gray(`  锁定版本 ${lock.version}，建立于 ${fmtTime(Date.parse(lock.lockedAt))}`));
+    for (const ch of checks) {
+      const mark = ch.level === "ok" ? c.green("✔") : ch.level === "warn" ? c.yellow("!") : c.red("✖");
+      console.log(`  ${mark} ${ch.name.padEnd(12)} ${ch.detail}`);
+    }
+    if (fixes.length) {
+      console.log(c.bold("\n  建议修复："));
+      for (const f of fixes) console.log(`   - ${f}`);
+    }
+    console.log(ok ? c.green("\n  锁定状态正常。") : c.red("\n  锁定已被破坏，见上方 ✖ 项。"));
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
+
+  const root = requireRoot();
+  const versions = scanVersions(root);
+  if (!versions.length) die("没有可用版本");
+  const target = positional[0] ? findVersion(versions, positional[0]) : activeVersion(versions);
+  const asar = path.join(target.path, "resources", "app.asar");
+  const noPatch = has("--no-patch");
+  let state = detectPatch(asar).state;
+
+  if (!noPatch && state !== "patched") {
+    try {
+      if (has("--dry-run")) {
+        console.log(c.yellow(`预演：将对 ${target.version} 打补丁（未写入）`));
+      } else {
+        const r = patchAsar(asar);
+        if (r.ok) {
+          console.log(c.green(`✔ 已打补丁 ${r.changed} 处：${target.version}`));
+          console.log(c.gray(`  备份：${path.basename(r.backup || "")}`));
+        } else {
+          console.log(c.red(`✖ 补丁失败：${r.reason || "未知原因"}`));
+        }
+        state = detectPatch(asar).state;
+      }
+    } catch (err) {
+      console.log(c.red(`✖ 无法写入 asar：${err.message}`));
+      console.log(c.yellow("  asar 位于 Program Files，需要管理员权限。请运行同目录的 apply_asar_patch.cmd，或以此身份执行本命令。"));
+    }
+  } else if (state === "patched") {
+    console.log(c.gray(`- ${target.version}: 已是 patched，跳过写盘`));
+  }
+
+  if (has("--dry-run")) {
+    header(`预演：未写入锁定记录（${target.version}）`);
+    console.log(c.gray("  去掉 --dry-run 才会写 lock.json。"));
+    return;
+  }
+  const rec = createLock(root, { version: target.dirName, requirePatched: !noPatch });
+  header(`锁定完成：${rec.version}`);
+  const rows = [
+    ["版本目录", rec.path],
+    ["asar 大小", `${rec.asar.size} B`],
+    ["asar 指纹", rec.asar.sha256 ? `${rec.asar.sha256.slice(0, 32)}…` : "-"],
+    ["补丁状态", rec.asar.state],
+    ["要求保持补丁", rec.expected.mustStayPatched ? "是" : "否"],
+    ["锁定记录", lockPath()],
+  ];
+  for (const [k, v] of rows) console.log(`  ${c.gray(k.padEnd(12))} ${v}`);
+  console.log(c.gray("\n  之后随时用  wbvm lock --verify  复查；完全退出客户端再启动才生效。"));
+}
+
+function cmdUnlock() {
+  const r = removeLock();
+  console.log(r.removed ? c.green(`✔ 已解除锁定：${r.path}`) : c.gray(`无锁定记录：${r.path}`));
+  console.log(c.gray("  注意：解除锁定不会自动还原 asar；如需还原用 wbvm unpatch。"));
+}
+
 function cmdDoctor() {
   const root = resolveRoot(ROOT);
   header("环境检查");
@@ -284,6 +366,9 @@ function usage() {
   prune                   清理旧版本（--keep N / --protect 版本 / --yes 执行）
   patch <版本> | --all    等长字节补丁禁用自动更新（--dry-run 预演）
   unpatch [版本]          还原 asar 备份
+  lock [版本]             锁定版本：必要时打补丁 + 记录 asar 指纹与期望状态
+  lock --verify           复查锁定是否被破坏（补丁被还原 / 出现新版本）
+  unlock                  解除锁定（不还原 asar）
   serve                   启动本地 Web 面板（--port 4732）
   doctor                  环境与补丁状态检查
 
@@ -319,6 +404,12 @@ switch (cmd) {
     break;
   case "unpatch":
     cmdUnpatch();
+    break;
+  case "lock":
+    cmdLock();
+    break;
+  case "unlock":
+    cmdUnlock();
     break;
   case "serve":
     await cmdServe();
