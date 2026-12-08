@@ -128,10 +128,12 @@ The UAC barrier stops the *install*, but the *download* is unrestricted: the upd
 `wbvm block-download` adds a deny ACE for the current user on those directories:
 
 ```
-icacls "<dir>" /deny "<user>:(OI)(CI)(W,D)"
+icacls "<dir>" /deny "<user>:(OI)(CI)(WD,AD)"
 ```
 
-Read and traverse stay allowed — only write and delete are denied — so the client can still enumerate and clean up, but cannot create the installer file. The update then fails at the download step with `DOWNLOAD_ERROR`, the state machine goes to `error`, and no prompt appears. Verified on the reference machine: write denied, `mkdir` denied, client keeps running.
+The rights letters matter. Use `WD,AD` (`FILE_WRITE_DATA` = create file, `FILE_APPEND_DATA` = create subdirectory) and **not** the shorthand `W`: `W` expands to `FILE_GENERIC_WRITE`, which also carries `READ_CONTROL` and `SYNCHRONIZE`, and denying those makes even `ls` on the directory fail with `Permission denied` — measured on the reference machine. `D` is deliberately left out so the client can still delete stale installers.
+
+With `WD,AD` verified behaviour: enumerate ✔, read the existing installer ✔, create file ✘, create subdirectory ✘. The update then fails at the download step with `DOWNLOAD_ERROR`, the state machine goes to `error`, and no prompt appears. Verified on the reference machine: write denied, `mkdir` denied, client keeps running.
 
 Scope is deliberately narrow: only the `workbuddy-update-*` children, never the parent `client-tmp`, because the client creates its own runtime temp files there.
 
