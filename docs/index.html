@@ -364,6 +364,8 @@
             <tr><td><code>wbvm lock --verify</code></td><td>复查锁定：补丁是否被还原、是否冒出更新版本目录；返回码 1 表示已破坏</td></tr>
             <tr><td><code>wbvm lock --config</code></td><td>只改配置：写 <code>startupForceAutoUpdate=false</code>，不碰 app.asar、不动文件权限</td></tr>
             <tr><td><code>wbvm unlock</code></td><td>解除锁定（不还原 asar）</td></tr>
+            <tr><td><code>wbvm guard</code></td><td>零权限看门狗：核对锁定 + 实测 UAC 闸门，写 guard.log，破坏时返回码 2</td></tr>
+            <tr><td><code>wbvm guard-log [n]</code></td><td>查看最近 n 行守护日志</td></tr>
             <tr><td><code>wbvm serve</code></td><td>本地只读面板，支持备份与启动按钮</td></tr>
             <tr><td><code>wbvm doctor</code></td><td>环境、安装根、补丁状态自检</td></tr>
           </tbody>
