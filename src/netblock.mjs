@@ -9,7 +9,7 @@ import path from "node:path";
  * 为什么需要这一层：Program Files 不可写只能挡住"落地"，挡不住"下载"。
  * 官方更新器的下载目标是 `%TEMP%/<workbuddy-update-arch-appname>`，
  * TEMP 对当前用户可写，所以每次发现新版都会先吃掉几百 MB 再弹 UAC。
- * 把该目录设成 deny(W,D) 后，下载在第一步就失败——`DOWNLOAD_ERROR`，
+ * 把该目录设成 deny(WD,AD) 后，下载在第一步就失败——`DOWNLOAD_ERROR`，
  * 客户端进入 error 状态，不崩、不装、不弹窗。
  *
  * 只动这一个子目录，不动父级 client-tmp（客户端运行时还要在里面建临时文件）。
@@ -94,10 +94,15 @@ export function probeWritable(dir) {
 }
 
 /**
- * 加 deny(W,D)：禁止写入与删除，保留读与遍历。
- * (OI)(CI) 让子目录继承。用 icacls 而不是 Node 的 fs.chmod，
- * 因为 Windows 上没有 chmod 的等价 ACL 操作。
+ * deny 的权限字母必须用精确权限，不能用简写 W：
+ *   W = FILE_GENERIC_WRITE，它同时包含 STANDARD_RIGHTS_WRITE(READ_CONTROL) 与 SYNCHRONIZE，
+ *   结果是连"打开目录看一眼"都失败（实测 ls -> Permission denied），客户端枚举会报错。
+ * 目录对象上：
+ *   WD (FILE_WRITE_DATA)     == FILE_ADD_FILE        —— 建文件
+ *   AD (FILE_APPEND_DATA)    == FILE_ADD_SUBDIRECTORY —— 建子目录
+ * 只 deny 这两个，下载就无法在本目录创建安装包；读、遍历、删除旧包都仍然允许。
  */
+const DENY_RIGHTS = "(OI)(CI)(WD,AD)";
 export function blockDownload({ dirs = updateDownloadDirs(), user = currentUser() } = {}) {
   const results = [];
   for (const dir of dirs) {
@@ -105,7 +110,7 @@ export function blockDownload({ dirs = updateDownloadDirs(), user = currentUser(
     let added = false;
     let error = null;
     try {
-      runIcacls([dir, "/deny", `${user}:(OI)(CI)(W,D)`]);
+      runIcacls([dir, "/deny", `${user}:${DENY_RIGHTS}`]);
       added = true;
     } catch (e) {
       error = String(e.message || e);
