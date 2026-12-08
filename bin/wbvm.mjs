@@ -5,6 +5,7 @@ import { backupVersion, defaultBackupDir, listBackups, pruneVersions, restoreBac
 import { launchVersion } from "../src/launcher.mjs";
 import { createLock, lockPath, removeLock, updateLockExpected, verifyLock } from "../src/lock.mjs";
 import { guardCommand, guardLogPath, runGuard } from "../src/guard.mjs";
+import { blockDownload, downloadBlockStatus, unblockDownload, updateDownloadDirs } from "../src/netblock.mjs";
 import { clearStartupForceAutoUpdate, setStartupForceAutoUpdate } from "../src/appconfig.mjs";
 import { detectPatch, listAsarBackups, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { activeVersion, resolveRoot, scan, scanVersions } from "../src/scanner.mjs";
@@ -414,6 +415,7 @@ function usage() {
   unlock                  解除锁定（不还原 asar）
   guard                   零权限看门狗：核对锁定 + 物理闸门，写 guard.log（--json 输出明细）
   guard-log [行数]        查看最近的守护日志
+  block-download         零权限封锁更新包下载目录（--status 查看 / --revert 撤销）
   serve                   启动本地 Web 面板（--port 4732）
   doctor                  环境与补丁状态检查
 
@@ -472,6 +474,45 @@ switch (cmd) {
     } catch {
       console.log(c.gray(`还没有守护日志：${p}`));
     }
+    break;
+  }
+  case "block-download": {
+    const dirs = updateDownloadDirs();
+    if (!dirs.length) {
+      console.log(c.yellow("没有找到更新包下载目录（客户端可能从未下载过更新）"));
+      break;
+    }
+    if (has("--status")) {
+      header("更新包下载目录状态");
+      for (const s of downloadBlockStatus({ dirs })) {
+        const mark = s.blocked ? c.green("已封锁") : c.yellow("可写");
+        console.log(`  ${mark}  ${s.dir}`);
+        console.log(`        ${c.gray(`deny ACE=${s.denyAce}${s.denyLines.length ? " · " + s.denyLines[0] : ""}`)}`);
+      }
+      break;
+    }
+    if (has("--revert")) {
+      header("撤销下载目录封锁");
+      for (const r of unblockDownload({ dirs })) {
+        console.log(`  ${r.writable ? c.green("已恢复可写") : c.yellow("仍不可写")}  ${r.dir}`);
+      }
+      break;
+    }
+    header("封锁更新包下载目录");
+    let allBlocked = true;
+    for (const r of blockDownload({ dirs })) {
+      if (!r.blocked) allBlocked = false;
+      const mark = r.blocked ? c.green("已封锁") : c.red("失败");
+      console.log(`  ${mark}  ${r.dir}${c.gray(`  (写入前=${r.before} 写入后=${r.after})`)}`);
+      if (r.error) console.log(`        ${c.red(r.error)}`);
+    }
+    console.log();
+    console.log(
+      allBlocked
+        ? c.gray("  下载在这两个目录里会直接失败（DOWNLOAD_ERROR），客户端不崩、不装、不弹 UAC。")
+        : c.yellow("  有目录没锁住，见上面红色行。")
+    );
+    console.log(c.gray("  撤销：wbvm block-download --revert"));
     break;
   }
   case "serve":
