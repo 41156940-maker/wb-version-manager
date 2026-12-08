@@ -4,6 +4,7 @@ import path from "node:path";
 import { backupVersion, defaultBackupDir, listBackups, pruneVersions, restoreBackup } from "../src/backup.mjs";
 import { launchVersion } from "../src/launcher.mjs";
 import { createLock, lockPath, removeLock, updateLockExpected, verifyLock } from "../src/lock.mjs";
+import { guardCommand, guardLogPath, runGuard } from "../src/guard.mjs";
 import { clearStartupForceAutoUpdate, setStartupForceAutoUpdate } from "../src/appconfig.mjs";
 import { detectPatch, listAsarBackups, patchAsar, restoreAsar } from "../src/patcher.mjs";
 import { activeVersion, resolveRoot, scan, scanVersions } from "../src/scanner.mjs";
@@ -411,6 +412,8 @@ function usage() {
   lock --config --revert  撤销该配置开关
   lock --verify           复查锁定是否被破坏（配置被移除 / 补丁被还原 / 出现新版本）
   unlock                  解除锁定（不还原 asar）
+  guard                   零权限看门狗：核对锁定 + 物理闸门，写 guard.log（--json 输出明细）
+  guard-log [行数]        查看最近的守护日志
   serve                   启动本地 Web 面板（--port 4732）
   doctor                  环境与补丁状态检查
 
@@ -453,6 +456,24 @@ switch (cmd) {
   case "unlock":
     cmdUnlock();
     break;
+  case "guard": {
+    const r = guardCommand({ quiet: has("--quiet") });
+    if (has("--json")) console.log(JSON.stringify(r.detail ?? { ok: r.ok }, null, 2));
+    console.log(c.gray(`日志：${guardLogPath()}`));
+    process.exitCode = r.exitCode;
+    break;
+  }
+  case "guard-log": {
+    const p = guardLogPath();
+    const tail = positional[0] ? Math.max(1, Number(positional[0]) || 30) : 30;
+    try {
+      const lines = (await import("node:fs")).readFileSync(p, "utf8").trimEnd().split(/\r?\n/);
+      console.log(lines.slice(-tail).join("\n"));
+    } catch {
+      console.log(c.gray(`还没有守护日志：${p}`));
+    }
+    break;
+  }
   case "serve":
     await cmdServe();
     break;
