@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { readLock, sha256File, updateChannelEvidence, verifyLock } from "./lock.mjs";
+import { downloadBlockStatus } from "./netblock.mjs";
 import { detectPatch } from "./patcher.mjs";
 import { scanVersions } from "./scanner.mjs";
 import { compareVersion } from "./util.mjs";
@@ -61,7 +62,7 @@ function line(level, message) {
  * 用于 lock.json 丢失/被误删时仍能给出判断。
  */
 function physicalBarrier(root, lockVersion) {
-  const result = { writable: null, newerVersions: [], asarState: null };
+  const result = { writable: null, newerVersions: [], asarState: null, download: [] };
 
   // 1. 安装根目录对当前用户是否可写（可写 = 闸门失效）
   //    注意：Windows 上 fs.access(W_OK) 只看 ACL，不看完整性级别（Mandatory Integrity Level）。
@@ -100,6 +101,13 @@ function physicalBarrier(root, lockVersion) {
     }
   } catch {
     result.asarState = null;
+  }
+
+  // 4. 更新包下载目录是否仍被封锁（堵住"下载"这一步，不只是"安装"）
+  try {
+    result.download = downloadBlockStatus();
+  } catch {
+    result.download = [];
   }
 
   return result;
@@ -146,6 +154,19 @@ export function runGuard({ quiet = false } = {}) {
     );
   }
 
+  // 下载目录封锁状态：这是"连下载都不发生"的那一层
+  if (phys.download.length) {
+    const blocked = phys.download.filter((d) => d.blocked);
+    if (blocked.length === phys.download.length) {
+      out.push(line("OK", `下载闸门：${blocked.length} 个更新包目录全部不可写（下载即 DOWNLOAD_ERROR）`));
+    } else {
+      const open = phys.download.filter((d) => !d.blocked).map((d) => d.dir);
+      out.push(line("ALERT", `下载闸门：仍有目录可写 -> ${open.join(", ")}；客户端会先下几百 MB 再弹 UAC`));
+    }
+  } else {
+    out.push(line("INFO", "下载闸门：没有找到更新包下载目录（客户端可能从未下载过更新；首次下载后可重跑一次）"));
+  }
+
   // 更新日志侧证：只记录，不参与 ok 判定（204 属常规检查）
   try {
     const ev = updateChannelEvidence(lock.lockedAt);
@@ -161,7 +182,10 @@ export function runGuard({ quiet = false } = {}) {
     /* 日志不可读时忽略 */
   }
 
-  const broken = failItems.length > 0 || phys.writable === true;
+  const broken =
+    failItems.length > 0 ||
+    phys.writable === true ||
+    (phys.download.length > 0 && phys.download.some((d) => !d.blocked));
   return {
     ok: !broken,
     exitCode: broken ? 2 : 0,
