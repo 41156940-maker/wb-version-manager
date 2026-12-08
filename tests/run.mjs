@@ -9,6 +9,7 @@ import { backupVersion, listBackups, pruneVersions, restoreBackup } from "../src
 import { compareVersion, humanSize } from "../src/util.mjs";
 import { createLock, lockPath, readLock, removeLock, sha256File, updateChannelEvidence, updateLockExpected, verifyLock } from "../src/lock.mjs";
 import { clearStartupForceAutoUpdate, readSwitchState, setStartupForceAutoUpdate } from "../src/appconfig.mjs";
+import { probeWritable, updateDownloadDirs } from "../src/netblock.mjs";
 
 const TMP = path.join(os.tmpdir(), `wbvm-test-${process.pid}-${Date.now()}`);
 const ROOT = path.join(TMP, "WorkBuddy");
@@ -312,6 +313,32 @@ test("pruneVersions 保留最新版本后删除旧版本", () => {
   assert.equal(r.removed.length, 1);
   const left = fs.readdirSync(path.join(ROOT, "versions"));
   assert.deepEqual(left, ["5.2.0"]);
+});
+
+// ---------- netblock：下载目录枚举与写探测 ----------
+test("updateDownloadDirs 只认 workbuddy-update-* 目录", () => {
+  const root = path.join(TMP, "client-tmp");
+  fs.mkdirSync(path.join(root, "workbuddy-update-x64-workbuddy"), { recursive: true });
+  fs.mkdirSync(path.join(root, "workbuddy-update-arm64-workbuddy"), { recursive: true });
+  fs.mkdirSync(path.join(root, "unrelated-dir"), { recursive: true });
+  fs.writeFileSync(path.join(root, "workbuddy-update-x64-file"), "not a dir");
+  const dirs = updateDownloadDirs(root).map((d) => path.basename(d)).sort();
+  assert.deepEqual(dirs, ["workbuddy-update-arm64-workbuddy", "workbuddy-update-x64-workbuddy"]);
+});
+
+test("updateDownloadDirs 根目录不存在时返回空数组（不抛异常）", () => {
+  assert.deepEqual(updateDownloadDirs(path.join(TMP, "no-such-root")), []);
+});
+
+test("probeWritable 对可写目录返回 true 且不留残留文件", () => {
+  const dir = path.join(TMP, "writable-probe");
+  fs.mkdirSync(dir, { recursive: true });
+  assert.equal(probeWritable(dir), true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test("probeWritable 对不存在的目录返回 false", () => {
+  assert.equal(probeWritable(path.join(TMP, "does-not-exist")), false);
 });
 
 fs.rmSync(TMP, { recursive: true, force: true });
