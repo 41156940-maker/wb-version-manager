@@ -58,6 +58,8 @@ npm link        # then: wbvm scan
 | `wbvm lock --config` | Configuration-only lock: write `startupForceAutoUpdate=false` into the client's own config (no asar write) |
 | `wbvm lock --config --revert` | Remove that config switch again |
 | `wbvm unlock` | Drop the lock record (does not restore asar) |
+| `wbvm guard` | Zero-privilege watchdog: verify lock + UAC barrier, append `guard.log`, exit 2 when broken |
+| `wbvm guard-log [n]` | Show the last n lines of the guard log |
 | `wbvm serve` | Local read-only dashboard at `127.0.0.1:4732` |
 | `wbvm doctor` | Environment, install root and patch-state self check |
 
@@ -117,6 +119,43 @@ What it deliberately does not do:
 What still happens, and why it is fine: this build schedules `checkForUpdates()` unconditionally (initial at +30 s, then hourly), so `status=204` lines keep showing up in `update/update-*.log`. Those are checks, not installs. Installing a new build writes into `Program Files`, the client probes `versions-writable` and, when it is not writable, goes through `needsElevation` → elevated staging, i.e. a UAC prompt you can decline.
 
 `wbvm lock --verify` reports the config switch separately from the asar patch, and in config mode it judges the *log line* (`enabled=true|false source=…`) instead of expecting a 404.
+
+## The real barrier: UAC, not a patch
+
+Measured on the reference machine (WorkBuddy 5.12.3, Windows 10, Program Files install):
+
+| Layer | Evidence | Consequence |
+|---|---|---|
+| Target dir | `versions\` and `versions\5.12.3\resources\` are `NOT_WRITABLE` for a normal user | A new build cannot land |
+| Vendor code | update service logs `Install dir NOT writable, will elevate installer via ShellExecuteEx` → `needsElevation=true reason=not-writable` | It must ask for elevation |
+| Elevation | `ShellExecuteEx` + `ConsentPromptBehaviorAdmin=5` + `PromptOnSecureDesktop=1` | A UAC prompt appears, and **no program can click it** |
+| Fallback path | update service only ever builds `join(installRoot, "versions", …)` — no `%LOCALAPPDATA%` fallback anywhere in the file | No side door |
+| Background channel | no WorkBuddy update service, no scheduled task; `WbXdeskSvc` is remote-control only | No silent installer |
+| Client itself | started from `HKCU\…\Run` → `WorkBuddy.exe`, **no** `RUNASADMIN` layer | The client is not elevated |
+
+So "never auto-upgrade" does not need a byte written anywhere: it needs the user to not approve an elevation prompt. Everything else in this repo is about **proving** that and catching it if it is ever violated.
+
+## Zero-privilege guard
+
+`wbvm guard` runs without administrator rights and checks, every time:
+
+1. the locked version directory still exists;
+2. asar fingerprint still matches the lock;
+3. no version directory newer than the locked one appeared (**the real tell of an upgrade**);
+4. the physical barrier itself — it *writes a probe file* into `versions\` rather than calling `access(W_OK)`, because on Windows `access()` only consults the ACL and ignores the mandatory integrity level, which makes Program Files look writable when it is not;
+5. what the client's own update log says (`204`/`404`, `force=true|false source=…`).
+
+Each run appends one line per finding to `%LOCALAPPDATA%\wb-version-manager\guard.log` (rotated at 2 MB). Exit code is `2` when the lock is broken or the barrier stops holding — usable directly as a scheduled-task condition.
+
+Register it per-user, no elevation needed (`AtLogOn` triggers require admin, `-Once` + repetition does not):
+
+```powershell
+$action = New-ScheduledTaskAction -Execute '<path-to-node.exe>' `
+  -Argument '"<repo>\bin\wbvm.mjs" guard --quiet' -WorkingDirectory '<repo>'
+$trg = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
+  -RepetitionInterval (New-TimeSpan -Minutes 60) -RepetitionDuration (New-TimeSpan -Days 3650)
+Register-ScheduledTask -TaskName 'WBVM-Guard' -Action $action -Trigger $trg -Force
+```
 
 ## Design notes
 
