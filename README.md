@@ -60,6 +60,7 @@ npm link        # then: wbvm scan
 | `wbvm unlock` | Drop the lock record (does not restore asar) |
 | `wbvm guard` | Zero-privilege watchdog: verify lock + UAC barrier, append `guard.log`, exit 2 when broken |
 | `wbvm guard-log [n]` | Show the last n lines of the guard log |
+| `wbvm block-download` | Deny-write the update download dirs so the download itself fails (`--status`, `--revert`) |
 | `wbvm serve` | Local read-only dashboard at `127.0.0.1:4732` |
 | `wbvm doctor` | Environment, install root and patch-state self check |
 
@@ -119,6 +120,28 @@ What it deliberately does not do:
 What still happens, and why it is fine: this build schedules `checkForUpdates()` unconditionally (initial at +30 s, then hourly), so `status=204` lines keep showing up in `update/update-*.log`. Those are checks, not installs. Installing a new build writes into `Program Files`, the client probes `versions-writable` and, when it is not writable, goes through `needsElevation` → elevated staging, i.e. a UAC prompt you can decline.
 
 `wbvm lock --verify` reports the config switch separately from the asar patch, and in config mode it judges the *log line* (`enabled=true|false source=…`) instead of expecting a 404.
+
+## Blocking the download, not just the install
+
+The UAC barrier stops the *install*, but the *download* is unrestricted: the update service writes the installer into `%TEMP%\<workbuddy-update-arch-appname>` (measured path: `%APPDATA%\WorkDaddy\client-tmp\workbuddy-cn\workbuddy-update-x64-workbuddy`), which is user-writable. Left alone, every new release costs a few hundred MB of traffic and ends in a UAC prompt.
+
+`wbvm block-download` adds a deny ACE for the current user on those directories:
+
+```
+icacls "<dir>" /deny "<user>:(OI)(CI)(W,D)"
+```
+
+Read and traverse stay allowed — only write and delete are denied — so the client can still enumerate and clean up, but cannot create the installer file. The update then fails at the download step with `DOWNLOAD_ERROR`, the state machine goes to `error`, and no prompt appears. Verified on the reference machine: write denied, `mkdir` denied, client keeps running.
+
+Scope is deliberately narrow: only the `workbuddy-update-*` children, never the parent `client-tmp`, because the client creates its own runtime temp files there.
+
+```bash
+wbvm block-download            # apply
+wbvm block-download --status   # show per-dir deny ACE and live write probe
+wbvm block-download --revert   # remove the deny ACE
+```
+
+`wbvm guard` reports this layer too, and returns exit code `2` if any of those directories becomes writable again.
 
 ## The real barrier: UAC, not a patch
 
